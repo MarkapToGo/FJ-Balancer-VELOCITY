@@ -2,9 +2,11 @@ package de.stylelabor.dev.fjbalancervelocity;
 
 import com.google.inject.Inject;
 import com.velocitypowered.api.command.CommandManager;
+import com.velocitypowered.api.event.PostOrder;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
+import com.velocitypowered.api.event.player.KickedFromServerEvent;
 import com.velocitypowered.api.event.player.PlayerChooseInitialServerEvent;
 import com.velocitypowered.api.event.player.ServerPostConnectEvent;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
@@ -43,6 +45,8 @@ public class FJ_Balancer_VELOCITY {
     private ProxyServer server;
 
     private final Set<String> onlineServers = ConcurrentHashMap.newKeySet();
+    /** Servers players are being moved to without having chosen it. */
+    private final Map<UUID, String> redirects = new ConcurrentHashMap<>();
     private volatile PluginConfig config = PluginConfig.defaults();
     private PlayerDataStore dataStore;
     private ServerBalancer balancer;
@@ -179,17 +183,36 @@ public class FJ_Balancer_VELOCITY {
         });
     }
 
+    /** Also called if a player can't join a server that is offline. Runs last to see the final result. */
+    @Subscribe(order = PostOrder.LAST)
+    public void onKickedFromServer(KickedFromServerEvent event) {
+        if (event.getResult() instanceof KickedFromServerEvent.RedirectPlayer redirect) {
+            redirects.put(event.getPlayer().getUniqueId(), redirect.getServer().getServerInfo().getName());
+        }
+    }
+
+    /**
+     * Every server a player switches to becomes the last server. Being moved because a server went offline
+     * doesn't count, otherwise players would stay on the replacement server after every restart.
+     */
     @Subscribe
     public void onServerConnected(ServerPostConnectEvent event) {
         Player player = event.getPlayer();
-        balancer.connected(player.getUniqueId());
-        player.getCurrentServer().ifPresent(connection ->
-                dataStore.setLastServer(player.getUniqueId(), connection.getServerInfo().getName()));
+        UUID uuid = player.getUniqueId();
+        balancer.connected(uuid);
+        String redirect = redirects.remove(uuid);
+        player.getCurrentServer().map(connection -> connection.getServerInfo().getName()).ifPresent(name -> {
+            if (!name.equals(redirect) || dataStore.getLastServer(uuid).isEmpty()) {
+                dataStore.setLastServer(uuid, name);
+            }
+        });
     }
 
     @Subscribe
     public void onPlayerDisconnect(DisconnectEvent event) {
-        balancer.connected(event.getPlayer().getUniqueId());
+        UUID uuid = event.getPlayer().getUniqueId();
+        balancer.connected(uuid);
+        redirects.remove(uuid);
     }
 
     /** Remembers which servers answer, so joining players don't have to wait for a check. */
