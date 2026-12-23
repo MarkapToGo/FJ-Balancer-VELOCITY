@@ -1,0 +1,55 @@
+name: Build and release
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+      - name: Build and run tests
+        run: mvn -B package
+      - name: Read version from pom.xml
+        id: version
+        run: echo "version=$(mvn -q -B help:evaluate -Dexpression=project.version -DforceStdout)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: FJ-Balancer-VELOCITY
+          path: target/FJ-Balancer-VELOCITY-*.jar
+          if-no-files-found: error
+
+  # Creates a release whenever the version in pom.xml is new
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: FJ-Balancer-VELOCITY
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.build.outputs.version }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release $TAG already exists. Change the version in pom.xml to create a new one."
+          else
+            gh release create "$TAG" FJ-Balancer-VELOCITY-*.jar --target "$GITHUB_SHA" --title "FJ-Balancer $TAG" --generate-notes
+          fi
