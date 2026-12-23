@@ -70,7 +70,7 @@ class PlayerDataStore {
                 // Older versions stored a set, which may be loaded as a map with empty values
                 Collection<?> entries = data instanceof Map<?, ?> map ? map.keySet() : (Collection<?>) data;
                 Set<UUID> loaded = new LinkedHashSet<>();
-                entries.forEach(entry -> loaded.add(UUID.fromString(entry.toString())));
+                entries.forEach(entry -> parseUuid(entry).ifPresent(loaded::add));
                 joinedPlayers = loaded;
             }
             return true;
@@ -85,13 +85,27 @@ class PlayerDataStore {
             Object data = YamlFiles.read(lastServerFile);
             if (data != null) {
                 Map<UUID, String> loaded = new LinkedHashMap<>();
-                ((Map<?, ?>) data).forEach((uuid, name) -> loaded.put(UUID.fromString(uuid.toString()), name.toString()));
+                ((Map<?, ?>) data).forEach((uuid, name) -> {
+                    if (name != null) {
+                        parseUuid(uuid).ifPresent(id -> loaded.put(id, name.toString()));
+                    }
+                });
                 lastServers = loaded;
             }
             return true;
         } catch (IOException | RuntimeException e) {
             logger.error("Failed to load {}", lastServerFile, e);
             return false;
+        }
+    }
+
+    /** A single wrong entry shouldn't make the whole file unusable. */
+    private Optional<UUID> parseUuid(Object value) {
+        try {
+            return Optional.of(UUID.fromString(String.valueOf(value).trim()));
+        } catch (IllegalArgumentException e) {
+            logger.warn("Skipping invalid player UUID: {}", value);
+            return Optional.empty();
         }
     }
 

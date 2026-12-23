@@ -62,4 +62,13 @@ class PlayerDataStoreTest {
         assertFalse(store.reload());
         assertEquals(Optional.of("beta"), store.getLastServer(PLAYER));
     }
+
+    @Test
+    void invalidEntriesAreSkipped() throws Exception {
+        Files.writeString(dir.resolve("joinedPlayers.yml"), "- nonsense\n- " + PLAYER + "\n- 5\n");
+        Files.writeString(dir.resolve("last-server-data.yml"), "nonsense: a\n" + PLAYER + ": beta\n");
+        PlayerDataStore store = open();
+        assertFalse(store.markJoined(PLAYER));
+        assertEquals(Optional.of("beta"), store.getLastServer(PLAYER));
+    }
 }
