@@ -1,34 +1,40 @@
 package de.stylelabor.dev.fjbalancervelocity;
 
 import com.google.inject.Inject;
+import com.velocitypowered.api.command.CommandManager;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
+import com.velocitypowered.api.event.player.PlayerChooseInitialServerEvent;
+import com.velocitypowered.api.event.player.ServerPostConnectEvent;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
+import com.velocitypowered.api.event.proxy.ProxyShutdownEvent;
 import com.velocitypowered.api.plugin.Plugin;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import com.velocitypowered.api.scheduler.ScheduledTask;
 import org.slf4j.Logger;
-import org.yaml.snakeyaml.Yaml;
 
-import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Clock;
 import java.util.*;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 @Plugin(
         id = "fj-balancer-velocity",
         name = "FJ-Balancer-VELOCITY",
-        version = "0.2"
+        version = BuildConstants.VERSION
 )
 public class FJ_Balancer_VELOCITY {
+
+    private static final Path DIRECTORY = Path.of("plugins", "Markap-FJ-BALANCER");
+    private static final int CHECK_INTERVAL_SECONDS = 10;
+    private static final int CHECK_TIMEOUT_SECONDS = 5;
+    private static final double SECONDS_PER_DAY = 24 * 60 * 60;
+    private static final double SAMPLE_INTERVAL_DAYS = 1.0 / (24 * 60);
 
     @Inject
     private Logger logger;
@@ -36,230 +42,179 @@ public class FJ_Balancer_VELOCITY {
     @Inject
     private ProxyServer server;
 
-    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1);
-    private Set<UUID> joinedPlayers;
-    private Map<UUID, String> lastServerData;
-    private File joinedPlayersFile = new File("plugins/Markap-FJ-BALANCER/joinedPlayers.yml");
-    private File lastServerFile = new File("plugins/Markap-FJ-BALANCER/last-server-data.yml");
+    private final Set<String> onlineServers = ConcurrentHashMap.newKeySet();
+    private volatile PluginConfig config = PluginConfig.defaults();
+    private PlayerDataStore dataStore;
+    private ServerBalancer balancer;
+    private final List<ScheduledTask> configTasks = new ArrayList<>();
+    private final List<PerformanceMonitor> monitors = new ArrayList<>();
 
     @Subscribe
     public void onProxyInitialization(ProxyInitializeEvent event) {
+        dataStore = new PlayerDataStore(DIRECTORY, logger);
+        dataStore.loadOnStartup();
+        balancer = new ServerBalancer(DIRECTORY, logger, Clock.systemUTC());
+        balancer.load();
+        loadConfig();
 
-        // Schedule the task to reload data every minute
-        scheduler.scheduleAtFixedRate(this::reloadDataFromFile, 0, 60, TimeUnit.SECONDS);
+        CommandManager commands = server.getCommandManager();
+        commands.register(commands.metaBuilder("fjv-reload").plugin(this).build(), new ReloadCommand(this));
+        commands.register(commands.metaBuilder("stylelabor-server").aliases("switch-server").plugin(this).build(),
+                new StylelaborServerCommand(this, server, logger));
 
-        server.getCommandManager().register("fjv-reload", new ReloadCommand(this, logger));
-        server.getCommandManager().register("stylelabor-server", new StylelaborServerCommand(this, logger));
-        server.getCommandManager().register("switch-server", new StylelaborServerCommand(this, logger));
+        server.getScheduler().buildTask(this, this::checkServers)
+                .repeat(CHECK_INTERVAL_SECONDS, TimeUnit.SECONDS).schedule();
+        server.getScheduler().buildTask(this,
+                        () -> balancer.sample(playerCounts(), SAMPLE_INTERVAL_DAYS, config.halfLifeDays()))
+                .delay(1, TimeUnit.MINUTES).repeat(1, TimeUnit.MINUTES).schedule();
 
         logger.info("\n################################\n##                            ##\n##   FJ Balancer [Velocity]   ##\n##      coded by Markap       ##\n##                            ##\n################################");
-
-        File dir = new File("plugins/Markap-FJ-BALANCER");
-        if (!dir.exists()) {
-            boolean dirCreated = dir.mkdirs(); // This creates the directory if it doesn't exist
-            if (!dirCreated) {
-                logger.error("Failed to create directory");
-                return;
-            }
-        }
-        joinedPlayersFile = new File(dir, "joinedPlayers.yml");
-        lastServerFile = new File(dir, "last-server-data.yml");
-
-        joinedPlayers = new HashSet<>(); // Initialize joinedPlayers to an empty set
-        lastServerData = new HashMap<>(); // Initialize lastServerData to an empty map
-
-        if (joinedPlayersFile.exists()) {
-            try (FileReader reader = new FileReader(joinedPlayersFile)) {
-                Yaml yaml = new Yaml();
-                Set<UUID> loadedPlayers = yaml.load(reader);
-                if (loadedPlayers != null) {
-                    joinedPlayers.addAll(loadedPlayers);
-                }
-                logger.info("Loaded joined players from file");
-            } catch (IOException e) {
-                logger.error("Failed to load joined players", e);
-            }
-        } else {
-            logger.info("File does not exist, no players loaded");
-        }
-
-        if (lastServerFile.exists()) {
-            try (FileReader reader = new FileReader(lastServerFile)) {
-                Yaml yaml = new Yaml();
-                Map<UUID, String> loadedLastServerData = yaml.load(reader);
-                if (loadedLastServerData != null) {
-                    lastServerData.putAll(loadedLastServerData);
-                }
-                logger.info("Loaded last server data from file");
-            } catch (IOException e) {
-                logger.error("Failed to load last server data", e);
-            }
-        } else {
-            logger.info("File does not exist, no last server data loaded");
-        }
     }
 
-    public File getJoinedPlayersFile() {
-        return joinedPlayersFile;
+    PluginConfig getConfig() {
+        return config;
     }
 
-    public File getLastServerFile() {
-        return lastServerFile;
+    /** Reloads config and player data. Whatever can't be read keeps its current values. */
+    boolean reload() {
+        boolean configOk = loadConfig();
+        boolean dataOk = dataStore.reload();
+        return configOk && dataOk;
     }
 
-    public void setJoinedPlayers(Set<UUID> joinedPlayers) {
-        this.joinedPlayers = joinedPlayers;
-    }
-
-    public void setLastServerData(Map<UUID, String> lastServerData) {
-        this.lastServerData = lastServerData;
-    }
-
-    public Map<UUID, String> getLastServerData() {
-        return this.lastServerData;
-    }
-
-    public ProxyServer getServer() {
-        return this.server;
-    }
-
-    public void saveLastServerData() {
-        try (FileWriter writer = new FileWriter(lastServerFile)) {
-            Yaml yaml = new Yaml();
-            yaml.dump(lastServerData, writer);
-            logger.info("Saved last server data to file.");
+    private synchronized boolean loadConfig() {
+        boolean success = true;
+        try {
+            config = PluginConfig.load(DIRECTORY.resolve("config.yml"));
         } catch (IOException e) {
-            logger.error("Failed to save last server data", e);
+            logger.error("Failed to load config.yml, keeping the current settings", e);
+            success = false;
         }
+
+        stopConfigTasks();
+        long interval = config.reloadIntervalSeconds();
+        if (interval > 0) {
+            // Pick up manual edits of the data files
+            configTasks.add(server.getScheduler().buildTask(this, () -> dataStore.reload())
+                    .delay(interval, TimeUnit.SECONDS).repeat(interval, TimeUnit.SECONDS).schedule());
+        }
+        config.rconServers().forEach(this::startMonitor);
+        return success;
+    }
+
+    private void startMonitor(String name, PluginConfig.Rcon rcon) {
+        Optional<RegisteredServer> target = server.getServer(name);
+        if (target.isEmpty()) {
+            logger.warn("[EXPERIMENTAL] Server {} from the performance settings doesn't exist in velocity.toml", name);
+            return;
+        }
+        RegisteredServer backend = target.get();
+        String realName = backend.getServerInfo().getName();
+        String host = rcon.host() != null ? rcon.host() : backend.getServerInfo().getAddress().getHostString();
+        PerformanceMonitor monitor = new PerformanceMonitor(realName,
+                new PluginConfig.Rcon(host, rcon.port(), rcon.password()), logger);
+        monitors.add(monitor);
+
+        long interval = config.performanceIntervalSeconds();
+        configTasks.add(server.getScheduler().buildTask(this, () -> monitor.measure().ifPresent(mspt -> {
+            if (!backend.getPlayersConnected().isEmpty()) {
+                balancer.sampleMspt(realName, mspt, interval / SECONDS_PER_DAY, config.halfLifeDays());
+            }
+        })).repeat(interval, TimeUnit.SECONDS).schedule());
+    }
+
+    private void stopConfigTasks() {
+        configTasks.forEach(ScheduledTask::cancel);
+        configTasks.clear();
+        monitors.forEach(PerformanceMonitor::close);
+        monitors.clear();
     }
 
     @Subscribe
-    public void onPlayerDisconnect(DisconnectEvent event) {
-        Player player = event.getPlayer();
-        player.getCurrentServer().ifPresent(serverConnection -> {
-            String serverName = serverConnection.getServerInfo().getName();
-            lastServerData.put(player.getUniqueId(), serverName);
-            try (FileWriter writer = new FileWriter(lastServerFile)) {
-                Yaml yaml = new Yaml();
-                yaml.dump(lastServerData, writer);
-                //noinspection LoggingSimilarMessage
-                logger.info("Saved last server data to file. - onPlayerDisconnect");
-            } catch (IOException e) {
-                logger.error("Failed to save last server data", e);
-            }
-        });
-    }
-
-    private void reloadDataFromFile() {
-        if (joinedPlayersFile.exists() && lastServerFile.exists()) {
-            try (FileReader reader = new FileReader(joinedPlayersFile)) {
-                Yaml yaml = new Yaml();
-                Set<UUID> loadedPlayers = yaml.load(reader);
-                if (loadedPlayers != null) {
-                    joinedPlayers = new HashSet<>(loadedPlayers);
-                }
-                logger.info("[AUTO-RELOAD] Reloaded joined players from file");
-            } catch (IOException e) {
-                logger.error("[AUTO-RELOAD] Failed to reload joined players", e);
-            }
-
-            try (FileReader reader = new FileReader(lastServerFile)) {
-                Yaml yaml = new Yaml();
-                Map<UUID, String> loadedLastServerData = yaml.load(reader);
-                if (loadedLastServerData != null) {
-                    lastServerData = new HashMap<>(loadedLastServerData);
-                }
-                logger.info("[AUTO-RELOAD] Reloaded last server data from file");
-            } catch (IOException e) {
-                logger.error("[AUTO-RELOAD] Failed to reload last server data", e);
-            }
-        } else {
-            logger.warn("[AUTO-RELOAD] Skipped reloading because one or both files do not exist");
-        }
+    public synchronized void onProxyShutdown(ProxyShutdownEvent event) {
+        stopConfigTasks();
     }
 
     @Subscribe
     public void onPlayerJoin(PostLoginEvent event) {
-        Player player = event.getPlayer();
-        Locale locale = player.getEffectiveLocale();
-        String message;
-
-        if (locale != null && locale.getLanguage().equals("de")) {
-            message = "&8[&6&lStyleLabor&8] &fHallo &e&l" + player.getUsername() + "&f, du kannst den Server mit &f&l/stylelabor-server <server>&f wechseln! Wenn das nicht funktioniert, benutze &6/server <server>&f!";
-        } else {
-            message = "&8[&6&lStyleLabor&8] &fHello &e&l" + player.getUsername() + "&f, you can change the server with &f&l/stylelabor-server <server>&f! When this isn't working, use &6/server <server>&f!";
+        long delay = config.welcomeDelaySeconds();
+        if (delay < 0) {
+            return;
         }
-
-        // Schedule the message to be sent after 5 seconds
-        scheduler.schedule(() -> player.sendMessage(LegacyComponentSerializer.legacyAmpersand().deserialize(message)), 5, TimeUnit.SECONDS);
-
-        balancePlayerOnFirstJoin(player);
+        Player player = event.getPlayer();
+        // The client only sends its language after joining, so the locale is read when the message is sent
+        server.getScheduler().buildTask(this, () -> {
+            if (player.isActive()) {
+                config.send(player, "welcome", "player", player.getUsername());
+            }
+        }).delay(delay, TimeUnit.SECONDS).schedule();
     }
 
-    private void balancePlayerOnFirstJoin(Player player) {
-        if (!joinedPlayers.contains(player.getUniqueId())) {
-            joinedPlayers.add(player.getUniqueId());
-            logger.info("Player {} joined for the first time", player.getUsername());
+    /**
+     * Sends new players to the server with the lowest load and returning players to their last server.
+     * If the chosen server can't be reached, Velocity falls back to its own "try" list.
+     */
+    @Subscribe
+    public void onChooseInitialServer(PlayerChooseInitialServerEvent event) {
+        Player player = event.getPlayer();
+        UUID uuid = player.getUniqueId();
 
-            Optional<RegisteredServer> minPlayerServer = server.getAllServers().stream()
-                    .min(Comparator.comparingInt(server2 -> server2.getPlayersConnected().size()));
-            minPlayerServer.ifPresent(server -> {
-                if (player.getCurrentServer().isEmpty()) {
-                    player.createConnectionRequest(server).fireAndForget();
-                    logger.info("Player {} sent to server {}", player.getUsername(), server.getServerInfo().getName());
+        if (dataStore.markJoined(uuid)) {
+            Map<String, Integer> counts = playerCounts();
+            balancer.assign(uuid, counts, config.halfLifeDays(), config.performanceEnabled()).flatMap(server::getServer).ifPresent(target -> {
+                String name = target.getServerInfo().getName();
+                event.setInitialServer(target);
+                logger.info("New player {} sent to server {} ({} online, {} on average{})", player.getUsername(), name,
+                        counts.get(name), String.format(Locale.ROOT, "%.1f", balancer.averagePlayers(name)),
+                        config.performanceEnabled() && balancer.averageMspt(name) > 0 ? String.format(Locale.ROOT, ", %.1f ms per tick", balancer.averageMspt(name)) : "");
+            });
+            return;
+        }
+
+        dataStore.getLastServer(uuid).flatMap(server::getServer).ifPresent(target -> {
+            String name = target.getServerInfo().getName();
+            event.setInitialServer(target);
+            balancer.connecting(uuid, name);
+            logger.info("Player {} sent to last server {}", player.getUsername(), name);
+        });
+    }
+
+    @Subscribe
+    public void onServerConnected(ServerPostConnectEvent event) {
+        Player player = event.getPlayer();
+        balancer.connected(player.getUniqueId());
+        player.getCurrentServer().ifPresent(connection ->
+                dataStore.setLastServer(player.getUniqueId(), connection.getServerInfo().getName()));
+    }
+
+    @Subscribe
+    public void onPlayerDisconnect(DisconnectEvent event) {
+        balancer.connected(event.getPlayer().getUniqueId());
+    }
+
+    /** Remembers which servers answer, so joining players don't have to wait for a check. */
+    private void checkServers() {
+        for (RegisteredServer candidate : server.getAllServers()) {
+            String name = candidate.getServerInfo().getName();
+            candidate.ping().orTimeout(CHECK_TIMEOUT_SECONDS, TimeUnit.SECONDS).whenComplete((ping, error) -> {
+                if (error == null) {
+                    onlineServers.add(name);
                 } else {
-                    logger.info("Player {} is already connected to a server", player.getUsername());
+                    onlineServers.remove(name);
                 }
             });
-
-            saveJoinedPlayers();
-        } else {
-            logger.info("Player {} has already joined before", player.getUsername());
-            String lastServer = lastServerData.get(player.getUniqueId());
-            if (lastServer != null) {
-                Optional<RegisteredServer> registeredServer = server.getServer(lastServer);
-                registeredServer.ifPresent(server -> {
-                    if (player.getCurrentServer().isPresent()) {
-                        player.disconnect(Component.text("Transferring you to " + lastServer + "! Please reconnect."));
-                        retryConnection(player, server, 10, 5); // Retry 5 times with a 10-second delay
-                    } else {
-                        player.createConnectionRequest(server).fireAndForget();
-                        logger.info("Player {} sent to last server {}", player.getUsername(), server.getServerInfo().getName());
-                    }
-                });
-            }
         }
     }
 
-    private void retryConnection(Player player, RegisteredServer server, int delaySeconds, int maxRetries) {
-        scheduler.schedule(() -> {
-            if (maxRetries > 0) {
-                player.createConnectionRequest(server).connectWithIndication().thenAccept(success -> {
-                    if (!success) {
-                        logger.warn("Failed to transfer player {} to server {}. Retrying... ({} attempts left)", player.getUsername(), server.getServerInfo().getName(), maxRetries - 1);
-                        player.sendMessage(Component.text("Retrying transfer to " + server.getServerInfo().getName() + "... (" + (maxRetries - 1) + " attempts left)"));
-                        retryConnection(player, server, delaySeconds, maxRetries - 1);
-                    } else {
-                        logger.info("Player {} successfully transferred to server {}", player.getUsername(), server.getServerInfo().getName());
-                        player.sendMessage(Component.text("Successfully transferred to " + server.getServerInfo().getName() + "!"));
-                    }
-                });
-            } else {
-                logger.error("Failed to transfer player {} to server {} after multiple attempts.", player.getUsername(), server.getServerInfo().getName());
-                player.sendMessage(Component.text("Failed to transfer you to " + server.getServerInfo().getName() + " after multiple attempts."));
-            }
-        }, delaySeconds, TimeUnit.SECONDS);
-    }
-
-    private void saveJoinedPlayers() {
-        if (!joinedPlayers.isEmpty()) {
-            try (FileWriter writer = new FileWriter(joinedPlayersFile)) {
-                Yaml yaml = new Yaml();
-                yaml.dump(joinedPlayers, writer);
-                logger.info("Saved joined players to file");
-            } catch (IOException e) {
-                logger.error("Failed to save joined players", e);
+    /** Player count of every server that is online. */
+    private Map<String, Integer> playerCounts() {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (RegisteredServer candidate : server.getAllServers()) {
+            String name = candidate.getServerInfo().getName();
+            if (onlineServers.contains(name)) {
+                counts.put(name, candidate.getPlayersConnected().size());
             }
         }
+        return counts;
     }
 }

@@ -1,0 +1,64 @@
+# FJ-Balancer configuration. Apply changes with /fjv-reload.
+
+# New players go to the server with the lowest load:
+#   players online now + average players online recently
+# The average notices servers that are popular or where people play a lot.
+# This is the number of days after which old activity only counts half.
+# 0 = only look at the players online right now.
+activity-half-life-days: 3
+
+# Seconds after joining until the welcome message is sent. -1 = no welcome message.
+welcome-delay-seconds: 5
+
+# How often manual changes of the data files are picked up. 0 = only with /fjv-reload.
+reload-interval-seconds: 60
+
+# EXPERIMENTAL: also use the server performance (MSPT = milliseconds per tick) to spread new players.
+# The average of the last days is used, measured only while players are online:
+#   below 40 ms = no effect, 40-50 ms = counts like up to 5 more players,
+#   above 50 ms (less than 20 TPS) = only used if all other servers are overloaded too
+# It is read over RCON with "neoforge tps" or, on other servers, "tick query" (Minecraft 1.20.3+).
+# "spark tps" does not work, because spark sends no answer over RCON.
+#
+# Every backend server needs this in its server.properties:
+#   enable-rcon=true, rcon.port=<own port>, rcon.password=<long random password>
+# WARNING: RCON gives full console access. Never make the RCON port reachable from the internet!
+performance:
+  enabled: false
+  check-interval-seconds: 30
+  # Any number of servers. Servers that are not listed here work as usual.
+  #
+  # IMPORTANT: the names must be the same as in the [servers] section of velocity.toml!
+  # If velocity.toml contains:   server1 = "127.0.0.1:25566"
+  # then use "server1" here. Unknown names are ignored and a warning is logged.
+  #
+  # port = the rcon.port of that server, NOT the port from velocity.toml.
+  # host = optional, by default the address from velocity.toml is used.
+  #
+  # Example (replaces the line "servers: {}" below):
+  # servers:
+  #   server1:
+  #     port: 25575
+  #     password: "change-me"
+  #   server2:
+  #     host: 192.168.1.20
+  #     port: 25575
+  #     password: "change-me-too"
+  servers: {}
+
+# Colors work with & codes. Placeholders: {player}, {server}, {command}
+messages:
+  en:
+    welcome: "&8[&6&lStyleLabor&8] &fHello &e&l{player}&f, you can change the server with &f&l/stylelabor-server <server>&f! When this isn't working, use &6/server <server>&f!"
+    usage: "Usage: /{command} <server>"
+    not-found: "Server {server} not found."
+    already-connected: "You are already connected to {server}."
+    success: "Successfully transferred to {server}!"
+    failed: "Failed to transfer to {server}."
+  de:
+    welcome: "&8[&6&lStyleLabor&8] &fHallo &e&l{player}&f, du kannst den Server mit &f&l/stylelabor-server <server>&f wechseln! Wenn das nicht funktioniert, benutze &6/server <server>&f!"
+    usage: "Benutzung: /{command} <server>"
+    not-found: "Server {server} wurde nicht gefunden."
+    already-connected: "Du bist bereits mit {server} verbunden."
+    success: "Erfolgreich zu {server} gewechselt!"
+    failed: "Fehler beim Wechseln zu {server}."
