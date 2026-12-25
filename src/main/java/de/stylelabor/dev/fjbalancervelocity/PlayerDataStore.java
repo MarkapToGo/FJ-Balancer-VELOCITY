@@ -34,7 +34,7 @@ class PlayerDataStore {
         logger.info("Loaded {} joined players and {} last servers", joinedPlayers.size(), lastServers.size());
     }
 
-    /** Reloads both files. Data of a missing or unreadable file stays as it is. */
+    /** Reloads both files. Data of a missing or unreadable file stays as it is, an empty file clears it. */
     synchronized boolean reload() {
         boolean joinedOk = reloadJoinedPlayers();
         boolean lastOk = reloadLastServers();
@@ -65,7 +65,7 @@ class PlayerDataStore {
 
     private boolean reloadJoinedPlayers() {
         try {
-            Object data = YamlFiles.read(joinedPlayersFile);
+            Object data = readOrEmpty(joinedPlayersFile);
             if (data != null) {
                 // Older versions stored a set, which may be loaded as a map with empty values
                 Collection<?> entries = data instanceof Map<?, ?> map ? map.keySet() : (Collection<?>) data;
@@ -82,7 +82,7 @@ class PlayerDataStore {
 
     private boolean reloadLastServers() {
         try {
-            Object data = YamlFiles.read(lastServerFile);
+            Object data = readOrEmpty(lastServerFile);
             if (data != null) {
                 Map<UUID, String> loaded = new LinkedHashMap<>();
                 ((Map<?, ?>) data).forEach((uuid, name) -> {
@@ -97,6 +97,15 @@ class PlayerDataStore {
             logger.error("Failed to load {}", lastServerFile, e);
             return false;
         }
+    }
+
+    /** @return the content, an empty map if the file is empty, or null if it is missing */
+    private static Object readOrEmpty(Path file) throws IOException {
+        if (!Files.exists(file)) {
+            return null;
+        }
+        Object data = YamlFiles.read(file);
+        return data == null ? Map.of() : data;
     }
 
     /** A single wrong entry shouldn't make the whole file unusable. */

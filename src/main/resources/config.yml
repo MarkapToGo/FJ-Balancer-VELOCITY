@@ -5,6 +5,7 @@
 # The average notices servers that are popular or where people play a lot.
 # This is the number of days after which old activity only counts half.
 # 0 = only look at the players online right now.
+# Servers must answer pings (enable-status=true in server.properties), otherwise they count as offline.
 activity-half-life-days: 3
 
 # Seconds after joining until the welcome message is sent. -1 = no welcome message.

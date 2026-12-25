@@ -77,9 +77,18 @@ class PluginConfigTest {
     }
 
     @Test
+    void passwordsAreKeptAsWritten() throws Exception {
+        for (String password : new String[]{"0123456", "1_000", "yes", "1.50", "2026-12-25", "'0123'"}) {
+            var servers = load("performance:\n  enabled: true\n  servers:\n    a: {port: 1, password: " + password + "}\n").rconServers();
+            assertEquals(password.replace("'", ""), servers.get("a").password());
+        }
+        assertThrows(IOException.class, () -> load("performance:\n  enabled: true\n  servers:\n    a:\n      port: 1\n      password:\n"));
+    }
+
+    @Test
     void invalidRconSettingsAreRejectedWithoutShowingPasswords() {
         for (String server : new String[]{"5", "{port: 1}", "{port: 99999, password: s3cret}", "{port: x, password: s3cret}",
-                "{port: 1, password: s3cret"}) {
+                "{port: 1, password: s3cret", "{port: 1, password: *s3cret}", "{port: 1, password: !s3cret }"}) {
             IOException e = assertThrows(IOException.class,
                     () -> load("performance:\n  enabled: true\n  servers:\n    a: " + server + "\n"), server);
             assertFalse(e.getMessage().contains("s3cret"), e.getMessage());

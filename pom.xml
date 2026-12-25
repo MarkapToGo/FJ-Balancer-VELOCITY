@@ -6,7 +6,7 @@
 
     <groupId>de.stylelabor.dev</groupId>
     <artifactId>FJ-Balancer-VELOCITY</artifactId>
-    <version>0.3</version>
+    <version>0.4</version>
     <packaging>jar</packaging>
 
     <name>FJ-Balancer-VELOCITY</name>

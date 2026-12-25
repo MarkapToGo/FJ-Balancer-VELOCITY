@@ -50,6 +50,8 @@ class ServerBalancer {
 
     /** Adds a measured tick time. Empty servers are always fast, so only measure while players are online. */
     synchronized void sampleMspt(String name, double value, double elapsedDays, double halfLifeDays) {
+        // Start again after a long break, otherwise one new value would bring the outdated average back
+        mspt.removeOlderThan(name, MAX_MSPT_AGE, clock.millis());
         mspt.add(name, value, elapsedDays, halfLifeDays, clock.millis());
         mspt.save();
     }

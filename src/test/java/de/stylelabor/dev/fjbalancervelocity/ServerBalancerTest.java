@@ -157,4 +157,13 @@ class ServerBalancerTest {
         now += Duration.ofHours(25).toMillis();
         assertEquals("a", assignWithMspt(Map.of("a", 0, "b", 5)));
     }
+
+    @Test
+    void newTickTimeDoesNotBringOutdatedAverageBack() {
+        balancer.sampleMspt("a", 60, 1, 3);
+        now += Duration.ofHours(25).toMillis();
+        balancer.sampleMspt("a", 10, 0.5 / (24 * 60), 3);
+        assertEquals(10, balancer.averageMspt("a"), 0.001);
+        assertEquals("a", assignWithMspt(Map.of("a", 0, "b", 5)));
+    }
 }

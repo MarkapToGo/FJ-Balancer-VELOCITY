@@ -14,11 +14,15 @@ final class YamlFiles {
 
     /** @return the content, or null if the file is missing or empty */
     static Object read(Path file) throws IOException {
+        return read(file, new Yaml());
+    }
+
+    static Object read(Path file, Yaml yaml) throws IOException {
         if (!Files.exists(file)) {
             return null;
         }
         // Version 0.2 and older wrote UUIDs with a Java type tag, which newer SnakeYAML versions refuse to load
-        return new Yaml().load(Files.readString(file).replace("!!java.util.UUID ", ""));
+        return yaml.load(Files.readString(file).replace("!!java.util.UUID ", ""));
     }
 
     /** Writes to a temporary file first, so a crash can't leave a half-written file behind. */

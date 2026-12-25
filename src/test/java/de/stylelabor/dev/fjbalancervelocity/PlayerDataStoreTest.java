@@ -64,6 +64,22 @@ class PlayerDataStoreTest {
     }
 
     @Test
+    void emptyFileClearsDataButMissingFileKeepsIt() throws Exception {
+        PlayerDataStore store = open();
+        store.markJoined(PLAYER);
+        store.setLastServer(PLAYER, "beta");
+        Files.delete(dir.resolve("joinedPlayers.yml"));
+        Files.writeString(dir.resolve("last-server-data.yml"), "");
+        assertTrue(store.reload());
+        assertFalse(store.markJoined(PLAYER));
+        assertTrue(store.getLastServer(PLAYER).isEmpty());
+
+        Files.writeString(dir.resolve("joinedPlayers.yml"), "");
+        assertTrue(store.reload());
+        assertTrue(store.markJoined(PLAYER));
+    }
+
+    @Test
     void invalidEntriesAreSkipped() throws Exception {
         Files.writeString(dir.resolve("joinedPlayers.yml"), "- nonsense\n- " + PLAYER + "\n- 5\n");
         Files.writeString(dir.resolve("last-server-data.yml"), "nonsense: a\n" + PLAYER + ": beta\n");

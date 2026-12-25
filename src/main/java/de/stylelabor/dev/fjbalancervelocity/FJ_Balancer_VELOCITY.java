@@ -10,6 +10,7 @@ import com.velocitypowered.api.event.player.KickedFromServerEvent;
 import com.velocitypowered.api.event.player.PlayerChooseInitialServerEvent;
 import com.velocitypowered.api.event.player.ServerPostConnectEvent;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
+import com.velocitypowered.api.event.proxy.ProxyReloadEvent;
 import com.velocitypowered.api.event.proxy.ProxyShutdownEvent;
 import com.velocitypowered.api.plugin.Plugin;
 import com.velocitypowered.api.proxy.Player;
@@ -44,7 +45,8 @@ public class FJ_Balancer_VELOCITY {
     @Inject
     private ProxyServer server;
 
-    private final Set<String> onlineServers = ConcurrentHashMap.newKeySet();
+    /** Whether a server answered the last check. Servers that weren't checked yet are missing. */
+    private final Map<String, Boolean> serverStatus = new ConcurrentHashMap<>();
     /** Servers players are being moved to without having chosen it. */
     private final Map<UUID, String> redirects = new ConcurrentHashMap<>();
     private volatile PluginConfig config = PluginConfig.defaults();
@@ -121,7 +123,8 @@ public class FJ_Balancer_VELOCITY {
 
         long interval = config.performanceIntervalSeconds();
         configTasks.add(server.getScheduler().buildTask(this, () -> monitor.measure().ifPresent(mspt -> {
-            if (!backend.getPlayersConnected().isEmpty()) {
+            // Looked up again, because Velocity replaces the server object if its address changes
+            if (server.getServer(realName).filter(s -> !s.getPlayersConnected().isEmpty()).isPresent()) {
                 balancer.sampleMspt(realName, mspt, interval / SECONDS_PER_DAY, config.halfLifeDays());
             }
         })).repeat(interval, TimeUnit.SECONDS).schedule());
@@ -132,6 +135,12 @@ public class FJ_Balancer_VELOCITY {
         configTasks.clear();
         monitors.forEach(PerformanceMonitor::close);
         monitors.clear();
+    }
+
+    /** After "/velocity reload" servers may be new or have another address. */
+    @Subscribe
+    public void onProxyReload(ProxyReloadEvent event) {
+        loadConfig();
     }
 
     @Subscribe
@@ -165,13 +174,19 @@ public class FJ_Balancer_VELOCITY {
 
         if (dataStore.markJoined(uuid)) {
             Map<String, Integer> counts = playerCounts();
-            balancer.assign(uuid, counts, config.halfLifeDays(), config.performanceEnabled()).flatMap(server::getServer).ifPresent(target -> {
+            if (counts.isEmpty()) {
+                logger.warn("No server is known to be online, choosing from all servers for {}", player.getUsername());
+                counts = playerCounts(true);
+            }
+            Map<String, Integer> candidates = counts;
+            balancer.assign(uuid, candidates, config.halfLifeDays(), config.performanceEnabled()).flatMap(server::getServer).ifPresent(target -> {
                 String name = target.getServerInfo().getName();
                 event.setInitialServer(target);
                 logger.info("New player {} sent to server {} ({} online, {} on average{})", player.getUsername(), name,
-                        counts.get(name), String.format(Locale.ROOT, "%.1f", balancer.averagePlayers(name)),
+                        candidates.get(name), String.format(Locale.ROOT, "%.1f", balancer.averagePlayers(name)),
                         config.performanceEnabled() && balancer.averageMspt(name) > 0 ? String.format(Locale.ROOT, ", %.1f ms per tick", balancer.averageMspt(name)) : "");
             });
+            forgetIfGone(player);
             return;
         }
 
@@ -181,6 +196,14 @@ public class FJ_Balancer_VELOCITY {
             balancer.connecting(uuid, name);
             logger.info("Player {} sent to last server {}", player.getUsername(), name);
         });
+        forgetIfGone(player);
+    }
+
+    /** If the player already left, no other event would remove the "connecting" entry anymore. */
+    private void forgetIfGone(Player player) {
+        if (!player.isActive()) {
+            balancer.connected(player.getUniqueId());
+        }
     }
 
     /** Also called if a player can't join a server that is offline. Runs last to see the final result. */
@@ -220,10 +243,12 @@ public class FJ_Balancer_VELOCITY {
         for (RegisteredServer candidate : server.getAllServers()) {
             String name = candidate.getServerInfo().getName();
             candidate.ping().orTimeout(CHECK_TIMEOUT_SECONDS, TimeUnit.SECONDS).whenComplete((ping, error) -> {
-                if (error == null) {
-                    onlineServers.add(name);
-                } else {
-                    onlineServers.remove(name);
+                Boolean before = serverStatus.put(name, error == null);
+                if (error != null && !Boolean.FALSE.equals(before)) {
+                    logger.warn("Server {} doesn't answer pings, new players are sent to other servers. "
+                            + "If it is running, check that enable-status=true is set in its server.properties", name);
+                } else if (error == null && Boolean.FALSE.equals(before)) {
+                    logger.info("Server {} answers again", name);
                 }
             });
         }
@@ -231,10 +256,14 @@ public class FJ_Balancer_VELOCITY {
 
     /** Player count of every server that is online. */
     private Map<String, Integer> playerCounts() {
+        return playerCounts(false);
+    }
+
+    private Map<String, Integer> playerCounts(boolean includeOffline) {
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (RegisteredServer candidate : server.getAllServers()) {
             String name = candidate.getServerInfo().getName();
-            if (onlineServers.contains(name)) {
+            if (includeOffline || Boolean.TRUE.equals(serverStatus.get(name))) {
                 counts.put(name, candidate.getPlayersConnected().size());
             }
         }

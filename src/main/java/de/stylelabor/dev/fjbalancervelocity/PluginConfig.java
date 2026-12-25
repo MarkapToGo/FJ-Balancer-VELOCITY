@@ -3,8 +3,14 @@ package de.stylelabor.dev.fjbalancervelocity;
 import com.velocitypowered.api.proxy.Player;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.MarkedYAMLException;
+import org.yaml.snakeyaml.nodes.MappingNode;
+import org.yaml.snakeyaml.nodes.NodeTuple;
+import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.nodes.Tag;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -29,6 +35,25 @@ class PluginConfig {
         }
     }
 
+    /** Keeps passwords exactly as written. Otherwise YAML would read 0123 without quotes as the number 83. */
+    private static class ConfigConstructor extends SafeConstructor {
+
+        ConfigConstructor() {
+            super(new LoaderOptions());
+        }
+
+        @Override
+        protected void constructMapping2ndStep(MappingNode node, Map<Object, Object> mapping) {
+            for (NodeTuple entry : node.getValue()) {
+                if (entry.getKeyNode() instanceof ScalarNode key && key.getValue().equals("password")
+                        && entry.getValueNode() instanceof ScalarNode value && !value.getTag().equals(Tag.NULL)) {
+                    value.setTag(Tag.STR);
+                }
+            }
+            super.constructMapping2ndStep(node, mapping);
+        }
+    }
+
     private final Map<String, Object> values = new HashMap<>();
 
     /**
@@ -43,7 +68,7 @@ class PluginConfig {
                 Files.createDirectories(file.getParent());
                 Files.writeString(file, defaultText());
             }
-            Object data = YamlFiles.read(file);
+            Object data = YamlFiles.read(file, new Yaml(new ConfigConstructor()));
             if (data != null) {
                 config.addAll("", (Map<?, ?>) data);
             }
@@ -53,9 +78,10 @@ class PluginConfig {
             config.performanceIntervalSeconds();
             config.rconServers();
         } catch (MarkedYAMLException e) {
-            // The full message would print lines of the file, which may contain RCON passwords
-            throw new IOException("Invalid config: " + e.getProblem()
-                    + (e.getProblemMark() == null ? "" : " in line " + (e.getProblemMark().getLine() + 1)));
+            // Message and cause would print parts of the file, which may contain RCON passwords
+            throw new IOException("Invalid config: YAML error"
+                    + (e.getProblemMark() == null ? "" : " in line " + (e.getProblemMark().getLine() + 1))
+                    + ". Check the indentation and put passwords and texts in quotes");
         } catch (RuntimeException e) {
             throw new IOException("Invalid config: " + e.getMessage(), e);
         }

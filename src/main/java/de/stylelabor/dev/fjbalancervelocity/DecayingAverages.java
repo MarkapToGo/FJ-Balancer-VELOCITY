@@ -65,6 +65,10 @@ class DecayingAverages {
                 (old, ignored) -> new Average(old.sum() * keep + value * added, old.weight() * keep + added, now));
     }
 
+    void removeOlderThan(String name, long maxAgeMillis, long now) {
+        averages.computeIfPresent(name, (key, average) -> now - average.updated() > maxAgeMillis ? null : average);
+    }
+
     /** @return the average, or 0 if there are no values */
     double get(String name) {
         Average average = averages.get(name);
